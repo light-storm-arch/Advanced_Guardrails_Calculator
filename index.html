@@ -45,6 +45,9 @@
   <script type="text/babel">
 const { useState, useCallback, useEffect } = React;
 
+// =============================================================================
+// CONSTANTS: Tax Tables
+// =============================================================================
 // 2026 Tax Brackets (will be inflated each year)
 const TAX_BRACKETS_2026 = {
   single: [
@@ -97,6 +100,9 @@ const CAPITAL_GAINS_BRACKETS_2026 = {
 
 const STANDARD_DEDUCTION_2026 = { single: 16100, mfj: 32200, hoh: 24150 };
 
+// =============================================================================
+// CONSTANTS: RMD Tables
+// =============================================================================
 // IRS Uniform Lifetime Table for RMDs (SECURE 2.0 - starts at age 73)
 const UNIFORM_LIFETIME_TABLE = {
   73: 26.5, 74: 25.5, 75: 24.6, 76: 23.7, 77: 22.9, 78: 22.0, 79: 21.1, 80: 20.2,
@@ -107,9 +113,13 @@ const UNIFORM_LIFETIME_TABLE = {
   113: 3.1, 114: 3.0, 115: 2.9, 116: 2.8, 117: 2.7, 118: 2.5, 119: 2.3, 120: 2.0
 };
 
+// =============================================================================
+// UTILITIES: RMD & Tax Bracket Functions
+// =============================================================================
 // Calculate RMD for a given age and account balance
-const calculateRMD = (age, preTaxBalance) => {
-  if (age < 73 || preTaxBalance <= 0) return 0;
+// rmdStartAge: 73 for birth years 1951-1959, 75 for birth year 1960+
+const calculateRMD = (age, preTaxBalance, rmdStartAge = 73) => {
+  if (age < rmdStartAge || preTaxBalance <= 0) return 0;
   const divisor = UNIFORM_LIFETIME_TABLE[Math.min(age, 120)] || 2.0;
   return preTaxBalance / divisor;
 };
@@ -146,6 +156,9 @@ const getTopOf12PercentBracket = (filingStatus, baseInflation, yearsFromStart) =
   return bracket12 ? bracket12.max : 0;
 };
 
+// =============================================================================
+// TAX CALCULATIONS: Federal, State, Capital Gains, Withdrawals
+// =============================================================================
 // Calculate federal tax on ordinary income
 const calculateFederalTax = (taxableIncome, brackets) => {
   if (taxableIncome <= 0) return 0;
@@ -192,23 +205,25 @@ const calculateCapitalGainsTax = (capitalGains, ordinaryTaxableIncome, capGainsB
 // This solves: grossWithdrawal + taxFreeIncome - totalTax = spendingNeed
 // Where totalTax is calculated on: withdrawals + taxableIncome + socialSecurity + dividends + interest
 const calculateUnifiedWithdrawal = (spendingNeed, totalIncome, taxParams) => {
-  const { 
+  const {
     client1PreTax, client2PreTax, totalPreTax,
     client1Roth, client2Roth, totalRoth,
     totalTaxable, taxableBasis, stockAllocation,
     filingStatus, stateTaxRate, baseInflation, yearsFromStart,
-    client1Age, client2Age, otherIncome, socialSecurityIncome, taxFreeIncome,
+    client1Age, client2Age, client1RmdAge, client2RmdAge,
+    otherIncome, socialSecurityIncome, taxFreeIncome,
     cachedBrackets, cachedCapGainsBrackets, cachedDeduction, cachedTopOf12
   } = taxParams;
-  
+
   const brackets = cachedBrackets || getInflatedBrackets(filingStatus, baseInflation, yearsFromStart);
   const capGainsBrackets = cachedCapGainsBrackets || getInflatedCapGainsBrackets(filingStatus, baseInflation, yearsFromStart);
   const standardDeduction = cachedDeduction || getInflatedStandardDeduction(filingStatus, baseInflation, yearsFromStart);
   const topOf12Bracket = cachedTopOf12 || getTopOf12PercentBracket(filingStatus, baseInflation, yearsFromStart);
-  
+
   // Calculate RMDs (mandatory regardless of spending need)
-  const client1RMD = calculateRMD(client1Age, client1PreTax);
-  const client2RMD = filingStatus === 'mfj' ? calculateRMD(client2Age, client2PreTax) : 0;
+  // Always calculate both - deceased spouse will have age=0 and balance=0, so RMD=0
+  const client1RMD = calculateRMD(client1Age, client1PreTax, client1RmdAge || 73);
+  const client2RMD = calculateRMD(client2Age, client2PreTax, client2RmdAge || 73);
   const totalRMD = client1RMD + client2RMD;
   
   // Calculate taxable account income (dividends and interest) - always generated
@@ -317,25 +332,27 @@ const calculateUnifiedWithdrawal = (spendingNeed, totalIncome, taxParams) => {
 
 // Main withdrawal calculation with RMDs and bracket-filling optimization
 const calculateOptimizedWithdrawal = (targetAfterTax, accountBalances, taxParams) => {
-  const { 
+  const {
     client1PreTax, client2PreTax, totalPreTax,
     client1Roth, client2Roth, totalRoth,
     totalTaxable, taxableBasis, stockAllocation,
     filingStatus, stateTaxRate, baseInflation, yearsFromStart,
-    client1Age, client2Age, otherIncome, socialSecurityIncome,
+    client1Age, client2Age, client1RmdAge, client2RmdAge,
+    otherIncome, socialSecurityIncome,
     // Cached values (optional - for performance)
     cachedBrackets, cachedCapGainsBrackets, cachedDeduction, cachedTopOf12
   } = taxParams;
-  
+
   // Use cached values if provided, otherwise calculate
   const brackets = cachedBrackets || getInflatedBrackets(filingStatus, baseInflation, yearsFromStart);
   const capGainsBrackets = cachedCapGainsBrackets || getInflatedCapGainsBrackets(filingStatus, baseInflation, yearsFromStart);
   const standardDeduction = cachedDeduction || getInflatedStandardDeduction(filingStatus, baseInflation, yearsFromStart);
   const topOf12Bracket = cachedTopOf12 || getTopOf12PercentBracket(filingStatus, baseInflation, yearsFromStart);
-  
+
   // Step 1: Calculate RMDs (mandatory pre-tax withdrawals)
-  const client1RMD = calculateRMD(client1Age, client1PreTax);
-  const client2RMD = filingStatus === 'mfj' ? calculateRMD(client2Age, client2PreTax) : 0;
+  // Always calculate both - deceased spouse will have age=0 and balance=0, so RMD=0
+  const client1RMD = calculateRMD(client1Age, client1PreTax, client1RmdAge || 73);
+  const client2RMD = calculateRMD(client2Age, client2PreTax, client2RmdAge || 73);
   const totalRMD = client1RMD + client2RMD;
   
   // Step 2: Calculate taxable account income (dividends and interest)
@@ -499,19 +516,30 @@ const calculateWithdrawalAllocation = (
   // Ordinary income = pre-tax withdrawals + interest income + other income + taxable SS
   const ordinaryIncome = fromPreTax + interestIncome + otherIncome + taxableSocialSecurity;
   const taxableOrdinaryIncome = Math.max(0, ordinaryIncome - standardDeduction);
-  
+
   // Capital gains = taxable withdrawal gains + qualified dividends
   const taxableWithdrawalGains = fromTaxable * taxableGainRatio;
   const totalCapitalGains = taxableWithdrawalGains + qualifiedDividends;
-  
+
   // Federal taxes
   const federalOrdinaryTax = calculateFederalTax(taxableOrdinaryIncome, brackets);
   const federalCapGainsTax = calculateCapitalGainsTax(totalCapitalGains, taxableOrdinaryIncome, capGainsBrackets);
-  const federalTax = federalOrdinaryTax + federalCapGainsTax;
-  
+
+  // NIIT (Net Investment Income Tax) - 3.8% on investment income for high earners
+  // Applies to lesser of: net investment income OR (MAGI - threshold)
+  // Thresholds: $200k single/HoH, $250k MFJ (not inflation-adjusted)
+  const niitThreshold = filingStatus === 'mfj' ? 250000 : 200000;
+  const netInvestmentIncome = interestIncome + qualifiedDividends + taxableWithdrawalGains;
+  // MAGI for NIIT is approximately AGI (gross income before deductions)
+  const magiForNiit = ordinaryIncome + totalCapitalGains;
+  const magiOverThreshold = Math.max(0, magiForNiit - niitThreshold);
+  const niitTax = 0.038 * Math.min(netInvestmentIncome, magiOverThreshold);
+
+  const federalTax = federalOrdinaryTax + federalCapGainsTax + niitTax;
+
   // State tax (flat rate on taxable income after standard deduction + capital gains)
   const stateTax = (taxableOrdinaryIncome + totalCapitalGains) * stateTaxRate;
-  
+
   const totalTax = federalTax + stateTax;
   const actualGrossWithdrawal = fromPreTax + fromTaxable + fromRoth;
   const afterTax = actualGrossWithdrawal - totalTax;
@@ -519,7 +547,10 @@ const calculateWithdrawalAllocation = (
   // Calculate excess RMD (if RMD > spending need, excess reinvested to taxable)
   // Filter out tiny amounts (<$100) as rounding noise
   const excessRMD = Math.max(0, totalRMD - grossWithdrawal);
-  const rawExcessRMDAfterTax = excessRMD > 0 ? excessRMD - (excessRMD / actualGrossWithdrawal * totalTax) : 0;
+  // Guard against division by zero when actualGrossWithdrawal is 0
+  const rawExcessRMDAfterTax = excessRMD > 0 && actualGrossWithdrawal > 0
+    ? excessRMD - (excessRMD / actualGrossWithdrawal * totalTax)
+    : 0;
   const excessRMDAfterTax = rawExcessRMDAfterTax > 100 ? rawExcessRMDAfterTax : 0;
   
   return {
@@ -531,6 +562,7 @@ const calculateWithdrawalAllocation = (
     federalTax,
     federalOrdinaryTax,
     federalCapGainsTax,
+    niitTax,
     stateTax,
     afterTax,
     taxableOrdinaryIncome,
@@ -570,19 +602,21 @@ const calculateGrossWithdrawal = (targetAfterTax, accounts, taxParams) => {
   return result;
 };
 
-// ============ Asset Class Constants ============
+// =============================================================================
+// CONSTANTS: Asset Classes & Correlation Matrix
+// =============================================================================
 const ASSET_CLASSES = [
   'Cash', 'Short-term Bonds', 'Intermediate-term Bonds', 'Long-term Bonds',
   'Large Cap Value Stocks', 'Large Cap Growth Stocks', 'Mid Cap Stocks',
   'Small Cap Stocks', "Int'l Developed Stocks", "Int'l Emerging Stocks",
   'REITs', 'Commodities'
 ];
-const ASSET_RETURNS = [0.0330, 0.0400, 0.0450, 0.0500, 0.0700, 0.0700, 0.0710, 0.0730, 0.0750, 0.0830, 0.0620, 0.0400]; // geometric (compound) returns
-const ASSET_STDDEVS = [0.015, 0.04, 0.06, 0.10, 0.18, 0.19, 0.19, 0.21, 0.20, 0.26, 0.23, 0.22];
+const ASSET_RETURNS = [0.0330, 0.0400, 0.0450, 0.0500, 0.0700, 0.0700, 0.0710, 0.0730, 0.0750, 0.0830, 0.0620, 0.0400]; // geometric (compound) returns - median compound return will equal these values
+const ASSET_STDDEVS = [0.015, 0.04, 0.06, 0.10, 0.18, 0.19, 0.19, 0.21, 0.20, 0.26, 0.23, 0.22]; // simple return standard deviations (annualized std dev of simple returns)
 const ASSET_CORR_MATRIX = [
   [1.00, 0.40, 0.10, 0.00,-0.05,-0.05,-0.10,-0.10, 0.00, 0.00,-0.10, 0.10],
-  [0.40, 1.00, 0.40, 0.50, 0.00, 0.00, 0.00,-0.10, 0.20, 0.10, 0.10, 0.00],
-  [0.10, 0.40, 1.00, 0.90, 0.50, 0.35, 0.00, 0.20, 0.40, 0.40, 0.30, 0.00],
+  [0.40, 1.00, 0.40, 0.50, 0.00, 0.00, 0.00,-0.10, 0.20, 0.10, 0.10, 0.20],
+  [0.10, 0.40, 1.00, 0.90, 0.35, 0.35, 0.00, 0.20, 0.40, 0.40, 0.30, 0.00],
   [0.00, 0.50, 0.90, 1.00, 0.20, 0.20, 0.20,-0.10, 0.00, 0.20, 0.25, 0.00],
   [-0.05, 0.00, 0.35, 0.20, 1.00, 0.95, 0.95, 0.90, 0.90, 0.80, 0.75, 0.40],
   [-0.05, 0.00, 0.35, 0.20, 0.95, 1.00, 0.95, 0.90, 0.90, 0.80, 0.75, 0.45],
@@ -591,10 +625,13 @@ const ASSET_CORR_MATRIX = [
   [0.00, 0.20, 0.40, 0.00, 0.90, 0.90, 0.85, 0.80, 1.00, 0.85, 0.50, 0.55],
   [0.00, 0.10, 0.40, 0.20, 0.80, 0.80, 0.80, 0.70, 0.85, 1.00, 0.60, 0.60],
   [-0.10, 0.10, 0.30, 0.25, 0.75, 0.75, 0.75, 0.75, 0.50, 0.60, 1.00, 0.45],
-  [0.10, 0.00, 0.00, 0.00, 0.40, 0.45, 0.45, 0.40, 0.55, 0.60, 0.45, 1.00]
+  [0.10, 0.20, 0.00, 0.00, 0.40, 0.45, 0.45, 0.40, 0.55, 0.60, 0.45, 1.00]
 ];
 const NUM_ASSETS = ASSET_CLASSES.length;
 
+// =============================================================================
+// UTILITIES: Matrix Math & Return Generation
+// =============================================================================
 // Cholesky decomposition: returns lower triangular matrix L such that L*L^T = A
 // Returns null if matrix is not positive-definite
 const choleskyDecomposition = (matrix) => {
@@ -684,23 +721,46 @@ const ASSET_CORR_FIXED = ensurePositiveDefinite(ASSET_CORR_MATRIX);
 const CHOLESKY_L = choleskyDecomposition(ASSET_CORR_FIXED);
 if (!CHOLESKY_L) console.error('Failed to compute Cholesky decomposition of asset correlation matrix!');
 
-// Log-normal return generator: takes geometric (compound) mean and arithmetic stdDev
+// Log-normal return generator: ensures median compound return equals geometric mean
+// Takes geometric (compound) mean and simple return standard deviation as inputs
+// Internally converts simple std dev to log std dev for the lognormal model
 // If z is provided, uses it directly; otherwise generates via Box-Muller
-const logNormalReturn = (geometricMean, arithmeticStdDev, z) => {
+const generateReturn = (geometricMean, simpleStdDev, z) => {
   // Generate standard normal random number (Box-Muller) if not provided
   if (z === undefined) {
-    const u1 = Math.random(), u2 = Math.random();
+    // Guard against Math.random() returning exactly 0 (causes log(0) = -Infinity)
+    const u1 = Math.random() || 1e-15, u2 = Math.random();
     z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   }
 
-  // Geometric mean maps directly to log-space mean: logMean = ln(1 + g)
-  const logMean = Math.log(1 + geometricMean);
-  // Convert arithmetic stdDev to log-space stdDev
-  const logStdDev = Math.sqrt(Math.log(1 + Math.pow(arithmeticStdDev / (1 + geometricMean), 2)));
+  // Clamp z to ±5 standard deviations to prevent extreme outliers
+  // (probability of |z| > 5 is ~0.00006%, essentially never happens naturally)
+  z = Math.max(-5, Math.min(5, z));
 
-  // Generate log-normal return
-  return Math.exp(logMean + logStdDev * z) - 1;
+  // Convert simple std dev to log std dev using exact lognormal variance relationship.
+  // Given R = exp(X) - 1 with X ~ N(μ, σ²) and μ = ln(1+g):
+  //   Var(R) = (e^σ² - 1) · e^(2μ + σ²) = (1+g)² · e^σ² · (e^σ² - 1)
+  // Setting Var(R) = s² and letting A = (s/(1+g))², t = e^σ²:
+  //   t² - t = A  →  t = (1 + √(1 + 4A)) / 2  →  σ = √ln(t)
+  const A = (simpleStdDev / (1 + geometricMean)) ** 2;
+  const t = (1 + Math.sqrt(1 + 4 * A)) / 2;
+  const logVolatility = Math.sqrt(Math.log(t));
+
+  // Convert geometric mean to log return mean: μ_log = ln(1 + g)
+  // This ensures the median of (1 + R) equals (1 + g)
+  const logMean = Math.log(1 + geometricMean);
+
+  // Log return: normally distributed with mean μ_log and std dev σ_log
+  const logReturn = logMean + logVolatility * z;
+
+  // Convert to simple return: R = exp(log_return) - 1
+  // Note: exp() ensures return > -100% (can't lose more than everything)
+  return Math.exp(logReturn) - 1;
 };
+
+// =============================================================================
+// UTILITIES: Formatting & Inflation
+// =============================================================================
 const formatCurrency = (v) => v == null || isNaN(v) ? '$0' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(v);
 const formatNumberWithCommas = (v) => v == null || v === '' ? '' : v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 const inflateValue = (base, rate, years) => base * Math.pow(1 + rate, years);
@@ -720,6 +780,9 @@ const inflateSpendingSmile = (base, baseInflation, currentYear, calYear, phase2Y
   return spending;
 };
 
+// =============================================================================
+// REACT COMPONENTS: Input Controls
+// =============================================================================
 const CurrencyInput = ({ value, onChange }) => {
   const [display, setDisplay] = useState(formatNumberWithCommas(value));
   const handleChange = (e) => { const raw = e.target.value.replace(/,/g, ''); if (raw === '' || /^\d+$/.test(raw)) { setDisplay(formatNumberWithCommas(raw)); onChange(parseInt(raw, 10) || 0); } };
@@ -742,8 +805,17 @@ const PercentageInputNullable = ({ value, onChange, placeholder }) => {
   return <input type="text" value={display} onChange={handleChange} onBlur={() => { if (display === '') onChange(null); else { const n = parseFloat(display); setDisplay(isNaN(n) ? (value !== null ? (value * 100).toString() : '') : n.toString()); } }} placeholder={placeholder} />;
 };
 
+// =============================================================================
+// SIMULATION ENGINE: Monte Carlo & Guardrail Analysis
+// =============================================================================
 const runSimulation = (params, numSims) => {
-  const { preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, planLength, assetWeights, choleskyL, baseSpending, baseInflation, goals, incomeSources, currentYear, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction, clientAge, client1Age, client2Age, client1PreTax, client2PreTax, client1Roth, client2Roth, client1PlanLength, client2PlanLength } = params;
+  const { preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, planLength, assetWeights, choleskyL, baseSpending, survivorSpending, baseInflation, goals, incomeSources, currentYear, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction, clientAge, client1Age, client2Age, client1RmdAge, client2RmdAge, client1PreTax, client2PreTax, client1Roth, client2Roth, client1PlanLength, client2PlanLength } = params;
+
+  // Validate Cholesky decomposition was successful before running simulation
+  if (!choleskyL) {
+    throw new Error('Simulation failed: Cholesky decomposition of correlation matrix is null. The asset correlation matrix may not be positive-definite.');
+  }
+
   const results = [], allPaths = [];
   const totalPortfolio = preTaxBalance + rothBalance + taxableBalance;
   
@@ -880,7 +952,29 @@ const runSimulation = (params, numSims) => {
     }
   }
   
+  // Antithetic variates: even sims use original z-values, odd sims reuse with negated sign
+  // This pairs each path with its "mirror" path to reduce estimator variance at no extra cost
+  let storedZAllYears = null;
+
   for (let sim = 0; sim < numSims; sim++) {
+    const isAntithetic = sim % 2 === 1;
+    const antitheticSign = isAntithetic ? -1 : 1;
+
+    // On even sims, pre-generate independent standard normals for all years
+    if (!isAntithetic) {
+      storedZAllYears = [];
+      for (let y = 0; y < planLength; y++) {
+        const zIndep = new Array(NUM_ASSETS);
+        for (let k = 0; k < NUM_ASSETS; k += 2) {
+          const ua = Math.random() || 1e-15, ub = Math.random();
+          const r = Math.sqrt(-2 * Math.log(ua));
+          zIndep[k] = r * Math.cos(2 * Math.PI * ub);
+          if (k + 1 < NUM_ASSETS) zIndep[k + 1] = r * Math.sin(2 * Math.PI * ub);
+        }
+        storedZAllYears.push(zIndep);
+      }
+    }
+
     // Track accounts by owner for RMD calculations
     let c1PreTax = initialClient1PreTax, c2PreTax = initialClient2PreTax;
     let c1Roth = initialClient1Roth, c2Roth = initialClient2Roth;
@@ -901,19 +995,23 @@ const runSimulation = (params, numSims) => {
     for (let year = 0; year < planLength; year++) {
       const calYear = currentYear + year;
       const startBalance = totalBalance();
-      
+
       // Check for survivor transition (MFJ only)
       // Year index is 0-based, so year 30 means we've completed 30 years
       const client1Alive = year < client1EndYear;
       const client2Alive = filingStatus === 'mfj' ? year < client2EndYear : false;
-      
+
       // Determine current filing status for this year
+      // IRS allows widow/widower to file MFJ for the year of death, then single thereafter
       let currentFilingStatus = filingStatus;
       let currentSurvivor = null;
-      
+
       if (filingStatus === 'mfj') {
         if (!client1Alive && client2Alive) {
-          currentFilingStatus = 'single';
+          // Client 1 has died, Client 2 is survivor
+          // Use MFJ for year of death (first year not alive), single thereafter
+          const deathYear = client1EndYear;
+          currentFilingStatus = year === deathYear ? 'mfj' : 'single';
           currentSurvivor = 'client2';
           // Transfer Client 1's accounts to Client 2 on first year of survivor mode
           if (!survivorMode || survivor !== 'client2') {
@@ -925,7 +1023,10 @@ const runSimulation = (params, numSims) => {
             survivor = 'client2';
           }
         } else if (client1Alive && !client2Alive) {
-          currentFilingStatus = 'single';
+          // Client 2 has died, Client 1 is survivor
+          // Use MFJ for year of death (first year not alive), single thereafter
+          const deathYear = client2EndYear;
+          currentFilingStatus = year === deathYear ? 'mfj' : 'single';
           currentSurvivor = 'client1';
           // Transfer Client 2's accounts to Client 1 on first year of survivor mode
           if (!survivorMode || survivor !== 'client1') {
@@ -950,13 +1051,15 @@ const runSimulation = (params, numSims) => {
       const c2Age = (filingStatus === 'mfj' && client2Alive) ? (client2Age || clientAge) + year : 0;
       
       // Calculate after-tax spending need
+      // Use survivor spending when in survivor mode and survivorSpending is provided
+      const effectiveBaseSpending = (survivorMode && survivorSpending != null) ? survivorSpending : baseSpending;
       let yearSpending;
       if (year === 0) {
-        yearSpending = baseSpending;
+        yearSpending = effectiveBaseSpending;
       } else if (spendingMode === 'smile') {
-        yearSpending = inflateSpendingSmile(baseSpending, baseInflation, currentYear, calYear, phase2Year, phase2Reduction, phase3Year, phase3Reduction);
+        yearSpending = inflateSpendingSmile(effectiveBaseSpending, baseInflation, currentYear, calYear, phase2Year, phase2Reduction, phase3Year, phase3Reduction);
       } else {
-        yearSpending = inflateValue(baseSpending, baseInflation, year);
+        yearSpending = inflateValue(effectiveBaseSpending, baseInflation, year);
       }
       
       // Use cached goals for this year
@@ -977,46 +1080,51 @@ const runSimulation = (params, numSims) => {
       const socialSecurityIncome = cachedIncome.socialSecurity;
       
       // Generate 12 correlated asset class returns using Cholesky decomposition
-      // Step 1: Generate independent standard normals via Box-Muller (need 12, so 6 pairs)
-      const zIndep = new Array(NUM_ASSETS);
-      for (let k = 0; k < NUM_ASSETS; k += 2) {
-        const ua = Math.random(), ub = Math.random();
-        const r = Math.sqrt(-2 * Math.log(ua));
-        zIndep[k] = r * Math.cos(2 * Math.PI * ub);
-        if (k + 1 < NUM_ASSETS) zIndep[k + 1] = r * Math.sin(2 * Math.PI * ub);
-      }
-      // Step 2: Multiply by Cholesky factor to get correlated normals
+      // Use pre-generated z-values with antithetic sign (sign=+1 for original, -1 for mirror path)
+      const zIndep = storedZAllYears[year];
       const zCorr = new Array(NUM_ASSETS);
       for (let i = 0; i < NUM_ASSETS; i++) {
         let s = 0;
-        for (let j = 0; j <= i; j++) s += choleskyL[i][j] * zIndep[j];
+        for (let j = 0; j <= i; j++) s += choleskyL[i][j] * (antitheticSign * zIndep[j]);
         zCorr[i] = s;
       }
-      // Step 3: Generate individual asset returns and blend by portfolio weights
-      let yearReturn = 0;
+      // Step 3: Per-asset rebalancing model
+      // Each asset grows independently, then portfolio is rebalanced to target weights
+      // This ensures each asset compounds at its geometric mean while capturing rebalancing effects
+
+      // Start with notional $1 portfolio allocated by target weights
+      const assetValues = new Array(NUM_ASSETS);
       for (let i = 0; i < NUM_ASSETS; i++) {
-        if (assetWeights[i] > 0) {
-          yearReturn += assetWeights[i] * logNormalReturn(ASSET_RETURNS[i], ASSET_STDDEVS[i], zCorr[i]);
+        assetValues[i] = assetWeights[i]; // Weight represents fraction of $1
+      }
+
+      // Apply individual asset returns (each asset grows/shrinks independently)
+      for (let i = 0; i < NUM_ASSETS; i++) {
+        if (assetValues[i] > 0) {
+          const assetReturn = generateReturn(ASSET_RETURNS[i], ASSET_STDDEVS[i], zCorr[i]);
+          assetValues[i] *= (1 + assetReturn);
         }
       }
-      const halfReturn = Math.pow(1 + yearReturn, 0.5) - 1;
-      
-      // Apply first half of return to all accounts
-      c1PreTax *= (1 + halfReturn);
-      c2PreTax *= (1 + halfReturn);
-      c1Roth *= (1 + halfReturn);
-      c2Roth *= (1 + halfReturn);
-      taxable *= (1 + halfReturn);
-      basis *= (1 + halfReturn);
-      
-      const afterFirstHalf = totalBalance();
-      
+
+      // Calculate portfolio return from total value change
+      // Started at $1, so yearReturn = totalValue - 1
+      const totalValue = assetValues.reduce((sum, v) => sum + v, 0);
+      const yearReturn = totalValue - 1;
+
+      // Rebalancing happens implicitly: next iteration starts fresh with target weights
+      // This models annual rebalancing back to target allocation
+
+      // =========================================================================
+      // BEGINNING OF YEAR: Process all withdrawals and income BEFORE applying returns
+      // This is more conservative and simpler than mid-year timing
+      // =========================================================================
+
       // Calculate gross withdrawal needed for target after-tax spending
       // All taxes (on income, withdrawals, dividends, interest) are calculated together
       let grossWithdrawal = 0, fromTaxable = 0, fromPreTax = 0, fromRoth = 0, totalTax = 0, federalTax = 0, stateTax = 0;
       let client1RMD = 0, client2RMD = 0, totalRMD = 0, excessRMDAfterTax = 0;
       let netIncome = 0, excessIncome = 0;
-      
+
       // Spending need (gross) - income will offset this in the withdrawal calculation
       const spendingNeed = yearSpending + yearGoals;
       
@@ -1050,6 +1158,8 @@ const runSimulation = (params, numSims) => {
         yearsFromStart: year,
         client1Age: c1Age,
         client2Age: c2Age,
+        client1RmdAge: client1RmdAge || 73,
+        client2RmdAge: client2RmdAge || 73,
         otherIncome: taxableIncome,
         socialSecurityIncome: socialSecurityIncome,
         taxFreeIncome: taxFreeIncome,
@@ -1087,6 +1197,7 @@ const runSimulation = (params, numSims) => {
         totalCapitalGains: withdrawal.totalCapitalGains || 0,
         federalOrdinaryTax: withdrawal.federalOrdinaryTax || 0,
         federalCapGainsTax: withdrawal.federalCapGainsTax || 0,
+        niitTax: withdrawal.niitTax || 0,
         standardDeduction: cachedDeductions[year],
         taxableWithdrawalGains: fromTaxable > 0 && taxable > 0 ? fromTaxable * (1 - basis / taxable) : 0,
         filingStatus: currentFilingStatus,
@@ -1147,48 +1258,112 @@ const runSimulation = (params, numSims) => {
       
       // Check if we ran out of money
       if (afterWithdrawal < 0 || (spendingNeed > 0 && afterWithdrawal < spendingNeed * 0.1)) {
-        detailedPath.push({ year, calYear, age: c1Age, age2: c2Age, startBalance, yearReturn, halfReturn, afterFirstHalf, yearSpending, yearGoals, yearIncome, grossWithdrawal, fromTaxable, fromPreTax, fromRoth, totalTax, federalTax, stateTax, client1RMD, client2RMD, totalRMD, taxDetails, afterWithdrawal: 0, endBalance: 0, endPreTax: 0, endRoth: 0, endTaxable: 0 });
-        success = false; 
+        detailedPath.push({ year, calYear, age: c1Age, age2: c2Age, startBalance, yearReturn, yearSpending, yearGoals, yearIncome, grossWithdrawal, fromTaxable, fromPreTax, fromRoth, totalTax, federalTax, stateTax, client1RMD, client2RMD, totalRMD, taxDetails, afterWithdrawal: 0, endBalance: 0, endPreTax: 0, endRoth: 0, endTaxable: 0 });
+        success = false;
         path.push(0);
         for (let r = year + 1; r < planLength; r++) {
           path.push(0);
           const rAge = (client1Age || clientAge) + r;
           const rAge2 = filingStatus === 'mfj' ? (client2Age || clientAge) + r : 0;
           const emptyTaxDetails = { qualifiedDividends: 0, interestIncome: 0, taxableOrdinaryIncome: 0, totalCapitalGains: 0, federalOrdinaryTax: 0, federalCapGainsTax: 0, standardDeduction: 0, taxableWithdrawalGains: 0 };
-          detailedPath.push({ year: r, calYear: currentYear + r, age: rAge, age2: rAge2, startBalance: 0, yearReturn: 0, halfReturn: 0, afterFirstHalf: 0, yearSpending: 0, yearGoals: 0, yearIncome: 0, grossWithdrawal: 0, fromTaxable: 0, fromPreTax: 0, fromRoth: 0, totalTax: 0, federalTax: 0, stateTax: 0, client1RMD: 0, client2RMD: 0, totalRMD: 0, taxDetails: emptyTaxDetails, afterWithdrawal: 0, endBalance: 0, endPreTax: 0, endRoth: 0, endTaxable: 0 });
+          detailedPath.push({ year: r, calYear: currentYear + r, age: rAge, age2: rAge2, startBalance: 0, yearReturn: 0, yearSpending: 0, yearGoals: 0, yearIncome: 0, grossWithdrawal: 0, fromTaxable: 0, fromPreTax: 0, fromRoth: 0, totalTax: 0, federalTax: 0, stateTax: 0, client1RMD: 0, client2RMD: 0, totalRMD: 0, taxDetails: emptyTaxDetails, afterWithdrawal: 0, endBalance: 0, endPreTax: 0, endRoth: 0, endTaxable: 0 });
         }
         break;
       }
       
-      // Apply second half of return
-      c1PreTax *= (1 + halfReturn);
-      c2PreTax *= (1 + halfReturn);
-      c1Roth *= (1 + halfReturn);
-      c2Roth *= (1 + halfReturn);
-      taxable *= (1 + halfReturn);
-      basis *= (1 + halfReturn);
-      
+      // =========================================================================
+      // END OF YEAR: Apply full year's return AFTER all withdrawals/income processed
+      // =========================================================================
+      c1PreTax *= (1 + yearReturn);
+      c2PreTax *= (1 + yearReturn);
+      c1Roth *= (1 + yearReturn);
+      c2Roth *= (1 + yearReturn);
+      taxable *= (1 + yearReturn);
+      // Note: basis does NOT change with market returns - it only changes when buying/selling
+      // When basis > taxable (unrealized loss), gain ratio is 0 so no tax on withdrawals
+
       const endBalance = totalBalance();
       path.push(endBalance);
-      detailedPath.push({ year, calYear, age: c1Age, age2: c2Age, startBalance, yearReturn, halfReturn, afterFirstHalf, yearSpending, yearGoals, yearIncome, grossWithdrawal, fromTaxable, fromPreTax, fromRoth, totalTax, federalTax, stateTax, client1RMD, client2RMD, totalRMD, taxDetails, afterWithdrawal, endBalance, endPreTax: preTaxTotal(), endRoth: rothTotal(), endTaxable: taxable });
+      detailedPath.push({ year, calYear, age: c1Age, age2: c2Age, startBalance, yearReturn, yearSpending, yearGoals, yearIncome, grossWithdrawal, fromTaxable, fromPreTax, fromRoth, totalTax, federalTax, stateTax, client1RMD, client2RMD, totalRMD, taxDetails, afterWithdrawal, endBalance, endPreTax: preTaxTotal(), endRoth: rothTotal(), endTaxable: taxable });
     }
     
     const endingValue = totalBalance();
-    results.push({ success, endingValue, path, detailedPath });
+
+    // Calculate return-based CAGR from yearReturn values (pure market returns)
+    // Only count years with actual returns (before failure), not zero-padded years after failure
+    let compoundReturn = 1;
+    let actualYears = 0;
+    for (const yearData of detailedPath) {
+      // Count year if it had actual market activity (startBalance > 0 or it's the first year)
+      if (yearData.startBalance > 0 || actualYears === 0) {
+        compoundReturn *= (1 + yearData.yearReturn);
+        actualYears++;
+      }
+    }
+    // Use actual years for CAGR calculation, with minimum of 1 to avoid division by zero
+    const returnCAGR = actualYears > 0 ? Math.pow(compoundReturn, 1 / actualYears) - 1 : 0;
+
+    results.push({ success, endingValue, path, detailedPath, returnCAGR });
     allPaths.push(path);
   }
-  
+
   const successRate = results.filter(r => r.success).length / numSims;
   const endingValues = results.map(r => r.endingValue).sort((a, b) => a - b);
   const getPercentile = (arr, p) => arr[Math.min(Math.floor(arr.length * p), arr.length - 1)];
   const sortedResults = [...results].sort((a, b) => a.endingValue - b.endingValue);
   const percentilePaths = {}, percentileDetails = {};
-  [0.1, 0.25, 0.5, 0.75, 0.9].forEach(p => { 
+  [0.1, 0.25, 0.5, 0.75, 0.9, 0.99].forEach(p => {
     const idx = Math.min(Math.floor(sortedResults.length * p), sortedResults.length - 1);
-    percentilePaths[`p${Math.round(p * 100)}`] = sortedResults[idx].path; 
+    percentilePaths[`p${Math.round(p * 100)}`] = sortedResults[idx].path;
     percentileDetails[`p${Math.round(p * 100)}`] = sortedResults[idx].detailedPath;
   });
-  return { successRate, percentileEnding: { p10: getPercentile(endingValues, 0.1), p25: getPercentile(endingValues, 0.25), p50: getPercentile(endingValues, 0.5), p75: getPercentile(endingValues, 0.75), p90: getPercentile(endingValues, 0.9) }, percentilePaths, percentileDetails };
+
+  // Calculate return distribution percentiles (sorted by CAGR, not ending value)
+  const sortedByReturn = [...results].sort((a, b) => a.returnCAGR - b.returnCAGR);
+  const returnPercentiles = {};
+  const returnPercentileDetails = {};
+
+  [0.01, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99].forEach(p => {
+    const idx = Math.min(Math.floor(sortedByReturn.length * p), sortedByReturn.length - 1);
+    const sim = sortedByReturn[idx];
+    const key = `p${Math.round(p * 100)}`;
+
+    // Calculate statistics for this simulation
+    const returns = sim.detailedPath.map(d => d.yearReturn);
+    const arithmeticMean = returns.reduce((sum, r) => sum + r, 0) / returns.length;
+    const variance = returns.reduce((sum, r) => sum + Math.pow(r - arithmeticMean, 2), 0) / returns.length;
+    const stdDev = Math.sqrt(variance);
+
+    // Build year-by-year data with running CAGR
+    let cumulative = 1;
+    const yearByYear = sim.detailedPath.map((d, i) => {
+      cumulative *= (1 + d.yearReturn);
+      const cagrToDate = Math.pow(cumulative, 1 / (i + 1)) - 1;
+      return {
+        year: d.year,
+        calYear: d.calYear,
+        annualReturn: d.yearReturn,
+        cagrToDate
+      };
+    });
+
+    returnPercentiles[key] = sim.returnCAGR;
+    returnPercentileDetails[key] = {
+      cagr: sim.returnCAGR,
+      arithmeticMean,
+      stdDev,
+      yearByYear
+    };
+  });
+
+  return {
+    successRate,
+    percentileEnding: { p10: getPercentile(endingValues, 0.1), p25: getPercentile(endingValues, 0.25), p50: getPercentile(endingValues, 0.5), p75: getPercentile(endingValues, 0.75), p90: getPercentile(endingValues, 0.9), p99: getPercentile(endingValues, 0.99) },
+    percentilePaths,
+    percentileDetails,
+    returnPercentiles,
+    returnPercentileDetails
+  };
 };
 
 const findPortfolioForSuccessRate = (params, targetRate, numSims) => {
@@ -1210,8 +1385,8 @@ const findPortfolioForSuccessRate = (params, targetRate, numSims) => {
       client1Roth: (params.client1Roth || 0) * scale,
       client2Roth: (params.client2Roth || 0) * scale
     };
-    const r = runSimulation(scaledParams, Math.min(numSims, 2000)); 
-    if (Math.abs(r.successRate - targetRate) < 0.005) return mid; 
+    const r = runSimulation(scaledParams, numSims);
+    if (Math.abs(r.successRate - targetRate) < 0.005) return mid;
     if (r.successRate < targetRate) low = mid; else high = mid; 
   }
   return (low + high) / 2;
@@ -1232,20 +1407,26 @@ const findSpendingForSuccessRate = (params, pv, targetRate, numSims) => {
     client1Roth: (params.client1Roth || 0) * scale,
     client2Roth: (params.client2Roth || 0) * scale
   };
+  // Compute survivor spending ratio so it scales proportionally with base spending
+  const survivorRatio = (params.survivorSpending != null && params.baseSpending > 0) ? params.survivorSpending / params.baseSpending : null;
   // Upper limit based on portfolio value (e.g., 20% of portfolio as max reasonable spending)
   let low = 0, high = Math.max(params.baseSpending * 10, pv * 0.2);
-  for (let i = 0; i < 15; i++) { 
-    const mid = (low + high) / 2; 
-    const r = runSimulation({ ...scaledParams, baseSpending: mid }, Math.min(numSims, 2000)); 
-    if (Math.abs(r.successRate - targetRate) < 0.005) return mid; 
-    if (r.successRate > targetRate) low = mid; else high = mid; 
+  for (let i = 0; i < 15; i++) {
+    const mid = (low + high) / 2;
+    const scaledSurvivor = survivorRatio != null ? mid * survivorRatio : null;
+    const r = runSimulation({ ...scaledParams, baseSpending: mid, survivorSpending: scaledSurvivor }, numSims);
+    if (Math.abs(r.successRate - targetRate) < 0.005) return mid;
+    if (r.successRate > targetRate) low = mid; else high = mid;
   }
   return (low + high) / 2;
 };
 
+// =============================================================================
+// EXPORT: PDF/HTML Report Generation
+// =============================================================================
 const generatePDF = (inputs, results) => {
-  const { currentYear, client1Name, client1Age, client1PlanLength, client2Name, client2Age, client2PlanLength, planLength, accounts, preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, expectedReturn, stdDev, assetAllocations, baseInflation, baseSpending, targetSuccessRate, upperGuardrail, lowerGuardrail, goals, incomeSources, numSimulations, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction } = inputs;
-  const { currentSuccess, upperGuardrailPortfolio, upperGuardrailSpending, lowerGuardrailPortfolio, lowerGuardrailSpending, percentileEnding } = results;
+  const { currentYear, client1Name, client1Age, client1PlanLength, client2Name, client2Age, client2PlanLength, planLength, accounts, preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, expectedReturn, stdDev, assetAllocations, baseInflation, baseSpending, survivorSpending, targetSuccessRate, upperGuardrail, lowerGuardrail, goals, incomeSources, numSimulations, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction } = inputs;
+  const { currentSuccess, upperGuardrailPortfolio, upperGuardrailSpending, lowerGuardrailPortfolio, lowerGuardrailSpending, survivorRatio, percentileEnding } = results;
   
   const filingStatusLabels = { single: 'Single', mfj: 'Married Filing Jointly', hoh: 'Head of Household' };
   const accountTypeLabels = { pretax: 'Pre-Tax (401k/IRA)', roth: 'Roth', taxable: 'Taxable (Brokerage)' };
@@ -1255,7 +1436,7 @@ const generatePDF = (inputs, results) => {
     return 'Joint';
   };
   
-  let html = '<!DOCTYPE html><html><head><title>Financial Plan</title><style>body{font-family:Arial,sans-serif;padding:40px;color:#333;max-width:1100px;margin:0 auto}h1{color:#0f4c5c}h2{color:#0f4c5c;border-bottom:2px solid #e8b059;padding-bottom:8px;margin-top:30px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:20px 0}.grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:20px;margin:20px 0}.card{background:#f5f5f5;padding:20px;border-radius:8px;border-left:4px solid #0f4c5c}.label{font-size:12px;color:#666;text-transform:uppercase}.value{font-size:24px;font-weight:bold;color:#0f4c5c}.small-table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}.small-table th{background:#0f4c5c;color:white;padding:8px;text-align:left}.small-table td{padding:8px;border-bottom:1px solid #ddd}.small-table tr:nth-child(even){background:#f9f9f9}table{width:100%;border-collapse:collapse;margin:20px 0}th{background:#0f4c5c;color:white;padding:10px;text-align:right}th:first-child{text-align:left}td{padding:8px;border-bottom:1px solid #ddd;text-align:right}td:first-child{text-align:left}.page-break{page-break-before:always}.assumptions-row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee}.assumptions-row:last-child{border-bottom:none}.owner-tag{font-size:11px;color:#666;font-weight:normal}</style></head><body>';
+  let html = '<!DOCTYPE html><html><head><title>Financial Plan</title><style>body{font-family:Arial,sans-serif;padding:40px;color:#333;max-width:1100px;margin:0 auto}h1{color:#0f4c5c}h2{color:#0f4c5c;border-bottom:2px solid #e8b059;padding-bottom:8px;margin-top:30px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:20px 0}.grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:20px;margin:20px 0}.card{background:#f5f5f5;padding:20px;border-radius:8px;border-left:4px solid #0f4c5c}.label{font-size:12px;color:#666;text-transform:uppercase}.value{font-size:24px;font-weight:bold;color:#0f4c5c}.small-table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}.small-table th{background:#0f4c5c;color:white;padding:8px}.small-table td{padding:8px;border-bottom:1px solid #ddd}.small-table tr:nth-child(even){background:#f9f9f9}table{width:100%;border-collapse:collapse;margin:20px 0}th{background:#0f4c5c;color:white;padding:10px;text-align:right}th:first-child{text-align:left}td{padding:8px;border-bottom:1px solid #ddd;text-align:right}td:first-child{text-align:left}.page-break{page-break-before:always}.assumptions-row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee}.assumptions-row:last-child{border-bottom:none}.owner-tag{font-size:11px;color:#666;font-weight:normal}</style></head><body>';
   
   html += '<h1>Financial Plan Analysis</h1><p>Generated: ' + new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) + '</p>';
   
@@ -1297,10 +1478,12 @@ const generatePDF = (inputs, results) => {
   html += '<div class="card"><div class="assumptions-row"><span>Total Portfolio</span><strong>' + formatCurrency(totalPortfolio) + '</strong></div>';
   html += '<div class="assumptions-row"><span>Taxable Cost Basis</span><strong>' + formatCurrency(taxableBasis) + '</strong></div>';
   html += '<div class="assumptions-row"><span>Unrealized Gains</span><strong>' + formatCurrency(taxableBalance - taxableBasis) + '</strong></div></div></div>';
-  html += '<div class="card" style="margin-top:20px"><div class="label">Taxable Account Allocation</div>';
-  html += '<div class="assumptions-row"><span>Stocks</span><strong>' + stockAllocation.toFixed(0) + '%</strong></div>';
-  html += '<div class="assumptions-row"><span>Bonds</span><strong>' + (100 - stockAllocation).toFixed(0) + '%</strong></div>';
-  html += '<p style="font-size:11px;color:#666;margin-top:8px">Used to estimate taxable dividends (1% stocks, 4% bonds)</p></div>';
+  if (accounts.some(a => a.type === 'taxable')) {
+    html += '<div class="card" style="margin-top:20px"><div class="label">Taxable Account Allocation</div>';
+    html += '<div class="assumptions-row"><span>Stocks</span><strong>' + stockAllocation.toFixed(0) + '%</strong></div>';
+    html += '<div class="assumptions-row"><span>Bonds</span><strong>' + (100 - stockAllocation).toFixed(0) + '%</strong></div>';
+    html += '<p style="font-size:11px;color:#666;margin-top:8px">Used to estimate taxable dividends (1% stocks, 4% bonds)</p></div>';
+  }
   
   // Tax Settings
   html += '<h2>Tax Settings</h2>';
@@ -1312,6 +1495,7 @@ const generatePDF = (inputs, results) => {
   // Financial Assumptions
   html += '<h2>Financial Assumptions</h2>';
   html += '<div class="grid-2"><div class="card"><div class="assumptions-row"><span>Base Annual Spending (After-Tax)</span><strong>' + formatCurrency(baseSpending) + '</strong></div>';
+  if (survivorSpending != null) html += '<div class="assumptions-row"><span>Survivor Annual Spending (After-Tax)</span><strong>' + formatCurrency(survivorSpending) + '</strong></div>';
   html += '<div class="assumptions-row"><span>Portfolio Geometric Return</span><strong>' + (expectedReturn * 100).toFixed(2) + '%</strong></div>';
   html += '<div class="assumptions-row"><span>Portfolio Std Deviation</span><strong>' + (stdDev * 100).toFixed(2) + '%</strong></div>';
   html += '<div class="assumptions-row"><span>Base Inflation Rate</span><strong>' + (baseInflation * 100).toFixed(2) + '%</strong></div>';
@@ -1355,11 +1539,11 @@ const generatePDF = (inputs, results) => {
   if (incomeSources.length === 0) {
     html += '<p>No income sources defined.</p>';
   } else {
-    html += '<table class="small-table"><tr><th>Name</th><th>Annual Amount</th><th>Start Year</th><th>End Year</th><th>Inflation</th></tr>';
+    html += '<table class="small-table"><tr><th>Name</th>' + (filingStatus === 'mfj' ? '<th>Owner</th>' : '') + '<th>Annual Amount</th><th>Start Year</th><th>End Year</th><th>Inflation</th></tr>';
     incomeSources.forEach(i => {
       const endYear = i.continueThrough ? 'End of plan' : i.endYear;
       const inf = i.customInflation !== null ? (i.customInflation * 100).toFixed(1) + '%' : 'Base (' + (baseInflation * 100).toFixed(1) + '%)';
-      html += '<tr><td>' + (i.name || 'Unnamed') + '</td><td>' + formatCurrency(i.amount) + '</td><td>' + i.startYear + '</td><td>' + endYear + '</td><td>' + inf + '</td></tr>';
+      html += '<tr><td>' + (i.name || 'Unnamed') + '</td>' + (filingStatus === 'mfj' ? '<td>' + getOwnerName(i.owner) + '</td>' : '') + '<td>' + formatCurrency(i.amount) + '</td><td>' + i.startYear + '</td><td>' + endYear + '</td><td>' + inf + '</td></tr>';
     });
     html += '</table>';
   }
@@ -1369,15 +1553,16 @@ const generatePDF = (inputs, results) => {
   
   // Ending Portfolio Percentiles
   html += '<h2>Ending Portfolio Percentiles</h2>';
-  html += '<div class="grid" style="grid-template-columns:repeat(5,1fr)"><div class="card" style="text-align:center"><div class="label">10th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p10) + '</div></div>';
+  html += '<div class="grid" style="grid-template-columns:repeat(6,1fr)"><div class="card" style="text-align:center"><div class="label">10th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p10) + '</div></div>';
   html += '<div class="card" style="text-align:center"><div class="label">25th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p25) + '</div></div>';
   html += '<div class="card" style="text-align:center"><div class="label">50th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p50) + '</div></div>';
   html += '<div class="card" style="text-align:center"><div class="label">75th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p75) + '</div></div>';
-  html += '<div class="card" style="text-align:center"><div class="label">90th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p90) + '</div></div></div>';
+  html += '<div class="card" style="text-align:center"><div class="label">90th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p90) + '</div></div>';
+  html += '<div class="card" style="text-align:center"><div class="label">99th</div><div class="value" style="font-size:18px">' + formatCurrency(percentileEnding.p99) + '</div></div></div>';
   
   // Guardrails
-  html += '<h2>Guardrail Analysis</h2><div class="grid-2"><div class="card" style="border-left-color:#4caf50"><div class="label">Upper Guardrail (' + (upperGuardrail * 100).toFixed(0) + '% Success)</div><div class="assumptions-row"><span>Portfolio Value</span><strong>' + formatCurrency(upperGuardrailPortfolio) + '</strong></div><div class="assumptions-row"><span>New Base Spending</span><strong>' + formatCurrency(upperGuardrailSpending) + '</strong></div><div class="assumptions-row"><span>Spending Change</span><strong style="color:#4caf50">+' + formatCurrency(upperGuardrailSpending - baseSpending) + '</strong></div></div>';
-  html += '<div class="card" style="border-left-color:#ff9800"><div class="label">Lower Guardrail (' + (lowerGuardrail * 100).toFixed(0) + '% Success)</div><div class="assumptions-row"><span>Portfolio Value</span><strong>' + formatCurrency(lowerGuardrailPortfolio) + '</strong></div><div class="assumptions-row"><span>New Base Spending</span><strong>' + formatCurrency(lowerGuardrailSpending) + '</strong></div><div class="assumptions-row"><span>Spending Change</span><strong style="color:#ff9800">' + formatCurrency(lowerGuardrailSpending - baseSpending) + '</strong></div></div></div>';
+  html += '<h2>Guardrail Analysis</h2><div class="grid-2"><div class="card" style="border-left-color:#4caf50"><div class="label">Upper Guardrail (' + (upperGuardrail * 100).toFixed(0) + '% Success)</div><div class="assumptions-row"><span>Portfolio Value</span><strong>' + formatCurrency(upperGuardrailPortfolio) + '</strong></div><div class="assumptions-row"><span>New Base Spending</span><strong>' + formatCurrency(upperGuardrailSpending) + '</strong></div>' + (survivorRatio != null ? '<div class="assumptions-row"><span>Survivor Spending</span><strong>' + formatCurrency(upperGuardrailSpending * survivorRatio) + '</strong></div>' : '') + '<div class="assumptions-row"><span>Spending Change</span><strong style="color:#4caf50">+' + formatCurrency(upperGuardrailSpending - baseSpending) + '</strong></div></div>';
+  html += '<div class="card" style="border-left-color:#ff9800"><div class="label">Lower Guardrail (' + (lowerGuardrail * 100).toFixed(0) + '% Success)</div><div class="assumptions-row"><span>Portfolio Value</span><strong>' + formatCurrency(lowerGuardrailPortfolio) + '</strong></div><div class="assumptions-row"><span>New Base Spending</span><strong>' + formatCurrency(lowerGuardrailSpending) + '</strong></div>' + (survivorRatio != null ? '<div class="assumptions-row"><span>Survivor Spending</span><strong>' + formatCurrency(lowerGuardrailSpending * survivorRatio) + '</strong></div>' : '') + '<div class="assumptions-row"><span>Spending Change</span><strong style="color:#ff9800">' + formatCurrency(lowerGuardrailSpending - baseSpending) + '</strong></div></div></div>';
   
   // Disclaimer
   html += '<div style="margin-top:40px;padding:20px;border:1px solid #ccc;border-radius:8px;background:#f9f9f9"><p style="font-size:11px;color:#666;margin:0;line-height:1.5"><strong>IMPORTANT DISCLOSURE:</strong> The projections and analysis contained in this report are hypothetical in nature, do not reflect actual investment results, and are not guarantees of future results. This analysis is based on assumptions that may not reflect actual market conditions or your personal financial situation. Actual results will vary and may be significantly different from these projections. Monte Carlo simulations show a range of possible outcomes based on historical data and assumptions about future returns, inflation, and taxes. Past performance is not indicative of future results. This report is for informational purposes only and should not be considered investment, tax, or legal advice.</p></div>';
@@ -1388,6 +1573,9 @@ const generatePDF = (inputs, results) => {
   link.href = url; link.download = 'Financial_Plan.html'; document.body.appendChild(link); link.click(); document.body.removeChild(link);
 };
 
+// =============================================================================
+// REACT COMPONENTS: Main Application
+// =============================================================================
 function App() {
   const [currentYear, setCurrentYear] = useState(2026);
   
@@ -1395,10 +1583,12 @@ function App() {
   const [client1Name, setClient1Name] = useState('');
   const [client1Age, setClient1Age] = useState(60);
   const [client1PlanLength, setClient1PlanLength] = useState(30);
+  const [client1RmdAge, setClient1RmdAge] = useState(73); // 73 for birth years 1951-1959, 75 for 1960+
   const [client2Name, setClient2Name] = useState('');
   const [client2Age, setClient2Age] = useState(58);
   const [client2PlanLength, setClient2PlanLength] = useState(32);
-  
+  const [client2RmdAge, setClient2RmdAge] = useState(75); // Default to 75 for younger spouse
+
   // Filing status (moved from Tax Settings)
   const [filingStatus, setFilingStatus] = useState('mfj');
   
@@ -1419,7 +1609,11 @@ function App() {
   
   // Account helper functions
   const addAccount = () => setAccounts([...accounts, { id: Date.now(), type: 'pretax', balance: 0, owner: 'client1', costBasis: 0, stockAllocation: 60 }]);
-  const updateAccount = (id, field, value) => setAccounts(accounts.map(a => a.id === id ? { ...a, [field]: value } : a));
+  const updateAccount = (id, field, value) => {
+    // Validate stockAllocation to be between 0 and 100
+    const sanitizedValue = field === 'stockAllocation' ? Math.max(0, Math.min(100, value)) : value;
+    setAccounts(accounts.map(a => a.id === id ? { ...a, [field]: sanitizedValue } : a));
+  };
   const removeAccount = (id) => setAccounts(accounts.filter(a => a.id !== id));
   
   // Computed totals from accounts
@@ -1473,10 +1667,11 @@ function App() {
 
   const [baseInflation, setBaseInflation] = useState(2.5);
   const [baseSpending, setBaseSpending] = useState(40000);
+  const [survivorSpending, setSurvivorSpending] = useState(null);
   const [targetSuccessRate, setTargetSuccessRate] = useState(80);
   const [upperGuardrail, setUpperGuardrail] = useState(90);
   const [lowerGuardrail, setLowerGuardrail] = useState(70);
-  const [numSimulations, setNumSimulations] = useState(1500);
+  const [numSimulations, setNumSimulations] = useState(2000);
   const [goals, setGoals] = useState([]);
   const [incomeSources, setIncomeSources] = useState([]);
   const [results, setResults] = useState(null);
@@ -1495,7 +1690,11 @@ function App() {
   const clientAge = client1Age; // Primary client age for calculations
 
   const addGoal = () => setGoals([...goals, { id: Date.now(), name: '', amount: 0, startYear: currentYear, goalType: 'onetime', frequency: '', endYear: currentYear + planLength, continueThrough: true, customInflation: null }]);
-  const updateGoal = (id, field, value) => setGoals(goals.map(g => g.id === id ? { ...g, [field]: value } : g));
+  const updateGoal = (id, field, value) => {
+    // Ensure goal amounts are never negative
+    const sanitizedValue = field === 'amount' ? Math.max(0, value) : value;
+    setGoals(goals.map(g => g.id === id ? { ...g, [field]: sanitizedValue } : g));
+  };
   const removeGoal = (id) => setGoals(goals.filter(g => g.id !== id));
   const addIncomeSource = () => setIncomeSources([...incomeSources, { id: Date.now(), name: '', amount: 0, startYear: currentYear, endYear: currentYear + planLength, continueThrough: true, customInflation: null, isTaxFree: false, isSocialSecurity: false, owner: 'joint' }]);
   const updateIncomeSource = (id, field, value) => setIncomeSources(incomeSources.map(i => i.id === id ? { ...i, [field]: value } : i));
@@ -1508,6 +1707,8 @@ function App() {
   const [taxVerificationYear, setTaxVerificationYear] = useState(0);
   const [accountBalancesOpen, setAccountBalancesOpen] = useState(false);
   const [accountBalancesPercentile, setAccountBalancesPercentile] = useState('p50');
+  const [returnDistributionOpen, setReturnDistributionOpen] = useState(false);
+  const [returnDistributionPercentile, setReturnDistributionPercentile] = useState('p50');
 
   const calculate = useCallback(() => {
     setIsCalculating(true);
@@ -1517,8 +1718,10 @@ function App() {
         client1PreTax, client2PreTax, client1Roth, client2Roth,
         stockAllocation: stockAllocation / 100, filingStatus, stateTaxRate: stateTaxRate / 100,
         planLength, assetWeights, choleskyL: CHOLESKY_L,
-        baseSpending, baseInflation: baseInflation / 100, goals, incomeSources,
+        baseSpending, survivorSpending: filingStatus === 'mfj' ? (survivorSpending !== null ? survivorSpending : baseSpending) : null,
+        baseInflation: baseInflation / 100, goals, incomeSources,
         currentYear, clientAge, client1Age, client2Age: filingStatus === 'mfj' ? client2Age : 0,
+        client1RmdAge, client2RmdAge: filingStatus === 'mfj' ? client2RmdAge : client1RmdAge,
         client1PlanLength, client2PlanLength: filingStatus === 'mfj' ? client2PlanLength : client1PlanLength,
         spendingMode,
         phase2Year, phase2Reduction: phase2Reduction / 100,
@@ -1553,20 +1756,23 @@ function App() {
       
       const chartData = [];
       for (let y = 0; y <= planLength; y++) {
-        chartData.push({ year: currentYear + y, p10: mainResult.percentilePaths.p10[y], p25: mainResult.percentilePaths.p25[y], p50: mainResult.percentilePaths.p50[y], p75: mainResult.percentilePaths.p75[y], p90: mainResult.percentilePaths.p90[y] });
+        chartData.push({ year: currentYear + y, p10: mainResult.percentilePaths.p10[y], p25: mainResult.percentilePaths.p25[y], p50: mainResult.percentilePaths.p50[y], p75: mainResult.percentilePaths.p75[y], p90: mainResult.percentilePaths.p90[y], p99: mainResult.percentilePaths.p99[y] });
       }
-      setResults({ currentSuccess: mainResult.successRate, upperGuardrailPortfolio: upperPortfolio, upperGuardrailSpending: upperSpending, lowerGuardrailPortfolio: lowerPortfolio, lowerGuardrailSpending: lowerSpending, percentileEnding: mainResult.percentileEnding, chartData, percentileDetails: mainResult.percentileDetails });
+      // Compute survivor spending ratio for guardrail display (only if different from base)
+      const hasDifferentSurvivorSpending = filingStatus === 'mfj' && survivorSpending !== null && survivorSpending !== baseSpending;
+      const survivorRatio = hasDifferentSurvivorSpending && baseSpending > 0 ? survivorSpending / baseSpending : null;
+      setResults({ currentSuccess: mainResult.successRate, upperGuardrailPortfolio: upperPortfolio, upperGuardrailSpending: upperSpending, lowerGuardrailPortfolio: lowerPortfolio, lowerGuardrailSpending: lowerSpending, survivorRatio, percentileEnding: mainResult.percentileEnding, chartData, percentileDetails: mainResult.percentileDetails, returnPercentiles: mainResult.returnPercentiles, returnPercentileDetails: mainResult.returnPercentileDetails });
       setIsCalculating(false);
     }, 100);
-  }, [preTaxBalance, rothBalance, taxableBalance, taxableBasis, client1PreTax, client2PreTax, client1Roth, client2Roth, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, planLength, assetWeights, baseSpending, baseInflation, goals, incomeSources, currentYear, clientAge, client1Age, client2Age, numSimulations, targetSuccessRate, upperGuardrail, lowerGuardrail, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction, client1PlanLength, client2PlanLength, accounts]);
+  }, [preTaxBalance, rothBalance, taxableBalance, taxableBasis, client1PreTax, client2PreTax, client1Roth, client2Roth, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, planLength, assetWeights, baseSpending, survivorSpending, baseInflation, goals, incomeSources, currentYear, clientAge, client1Age, client2Age, client1RmdAge, client2RmdAge, numSimulations, targetSuccessRate, upperGuardrail, lowerGuardrail, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction, client1PlanLength, client2PlanLength, accounts]);
 
-  const exportPDF = () => { if (results) generatePDF({ currentYear, client1Name, client1Age, client1PlanLength, client2Name, client2Age, client2PlanLength, planLength, accounts, preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, expectedReturn: expectedReturn / 100, stdDev: stdDev / 100, assetAllocations, baseInflation: baseInflation / 100, baseSpending, targetSuccessRate: targetSuccessRate / 100, upperGuardrail: upperGuardrail / 100, lowerGuardrail: lowerGuardrail / 100, goals, incomeSources, numSimulations, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction }, results); };
+  const exportPDF = () => { if (results) generatePDF({ currentYear, client1Name, client1Age, client1PlanLength, client2Name, client2Age, client2PlanLength, planLength, accounts, preTaxBalance, rothBalance, taxableBalance, taxableBasis, stockAllocation, filingStatus, stateTaxRate, totalPortfolio, expectedReturn: expectedReturn / 100, stdDev: stdDev / 100, assetAllocations, baseInflation: baseInflation / 100, baseSpending, survivorSpending: filingStatus === 'mfj' && survivorSpending !== null && survivorSpending !== baseSpending ? survivorSpending : null, targetSuccessRate: targetSuccessRate / 100, upperGuardrail: upperGuardrail / 100, lowerGuardrail: lowerGuardrail / 100, goals, incomeSources, numSimulations, spendingMode, phase2Year, phase2Reduction, phase3Year, phase3Reduction }, results); };
 
   // Export verification details table to PDF
   const exportVerificationPDF = (percentile) => {
     if (!results || !results.percentileDetails || !results.percentileDetails[percentile]) return;
     const data = results.percentileDetails[percentile];
-    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : '90th';
+    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : percentile === 'p90' ? '90th' : '99th';
     
     let html = '<!DOCTYPE html><html><head><title>Verification Details - ' + percentileLabel + ' Percentile</title>';
     html += '<style>body{font-family:Arial,sans-serif;padding:30px;color:#333;font-size:11px}h1{color:#0f4c5c;font-size:18px}h2{color:#0f4c5c;font-size:14px;margin-top:20px}table{width:100%;border-collapse:collapse;margin:15px 0}th{background:#0f4c5c;color:white;padding:6px 4px;text-align:right;font-size:10px}th:first-child{text-align:left}td{padding:5px 4px;border-bottom:1px solid #ddd;text-align:right;font-size:10px}td:first-child{text-align:left}.negative{color:#dc2626}.positive{color:#16a34a}tr:nth-child(even){background:#f9f9f9}.meta{color:#666;font-size:11px;margin-bottom:15px}</style></head><body>';
@@ -1575,20 +1781,18 @@ function App() {
     html += '<p class="meta">Generated: ' + new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) + '</p>';
     html += '<p class="meta">Final Portfolio Value: ' + formatCurrency(results.percentileEnding[percentile]) + '</p>';
     
-    html += '<table><tr><th>Year</th><th>Age</th><th>Start</th><th>Return</th><th>1st Half</th><th>Spending</th><th>Goals</th><th>Income</th><th>AT Inc</th><th>AT Need</th><th>RMD</th><th>Gross W/D</th><th>Taxable</th><th>PreTax</th><th>Roth</th><th>Fed Tax</th><th>State Tax</th><th>Total Tax</th><th>2nd Half</th><th>End</th></tr>';
-    
+    html += '<table><tr><th>Year</th><th>Age</th><th>Start</th><th>Return</th><th>Spending</th><th>Goals</th><th>Income</th><th>AT Inc</th><th>AT Need</th><th>RMD</th><th>Gross W/D</th><th>Taxable</th><th>PreTax</th><th>Roth</th><th>Fed Tax</th><th>State Tax</th><th>Total Tax</th><th>Return $</th><th>End</th></tr>';
+
     data.forEach(r => {
       const afterTaxIncome = r.taxDetails?.netIncome || 0;
       const afterTaxNeed = r.yearSpending + r.yearGoals - afterTaxIncome;
       const ageDisplay = filingStatus === 'mfj' ? (r.age > 0 ? r.age : '-') + '/' + (r.age2 > 0 ? r.age2 : '-') : r.age;
-      const firstHalfReturn = (r.afterFirstHalf || 0) - (r.startBalance || 0);
-      const secondHalfReturn = (r.endBalance || 0) - (r.afterWithdrawal || 0);
+      const returnDollars = (r.endBalance || 0) - (r.afterWithdrawal || 0);
       html += '<tr>';
       html += '<td>' + r.calYear + '</td>';
       html += '<td>' + ageDisplay + '</td>';
       html += '<td>' + formatCurrency(r.startBalance) + '</td>';
       html += '<td class="' + (r.yearReturn >= 0 ? 'positive' : 'negative') + '">' + (r.yearReturn * 100).toFixed(1) + '%</td>';
-      html += '<td class="' + (firstHalfReturn >= 0 ? 'positive' : 'negative') + '">' + formatCurrency(firstHalfReturn) + '</td>';
       html += '<td>' + formatCurrency(r.yearSpending) + '</td>';
       html += '<td>' + formatCurrency(r.yearGoals) + '</td>';
       html += '<td>' + formatCurrency(r.yearIncome) + '</td>';
@@ -1602,7 +1806,7 @@ function App() {
       html += '<td class="negative">' + formatCurrency(r.federalTax) + '</td>';
       html += '<td class="negative">' + formatCurrency(r.stateTax) + '</td>';
       html += '<td class="negative">' + formatCurrency(r.totalTax) + '</td>';
-      html += '<td class="' + (secondHalfReturn >= 0 ? 'positive' : 'negative') + '">' + formatCurrency(secondHalfReturn) + '</td>';
+      html += '<td class="' + (returnDollars >= 0 ? 'positive' : 'negative') + '">' + formatCurrency(returnDollars) + '</td>';
       html += '<td><strong>' + formatCurrency(r.endBalance) + '</strong></td>';
       html += '</tr>';
     });
@@ -1622,7 +1826,7 @@ function App() {
     const yearData = results.percentileDetails[percentile][yearIndex];
     if (!yearData) return;
     const td = yearData.taxDetails || {};
-    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : '90th';
+    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : percentile === 'p90' ? '90th' : '99th';
     const filingLabel = td.filingStatus === 'single' ? 'Single' : td.filingStatus === 'mfj' ? 'Married Filing Jointly' : 'Head of Household';
     
     let html = '<!DOCTYPE html><html><head><title>Tax Calculation - Year ' + yearData.calYear + '</title>';
@@ -1684,6 +1888,9 @@ function App() {
     html += '<h2>Federal Tax Calculation</h2><div class="section">';
     html += '<div class="row"><span class="label">Tax on Ordinary Income</span><span class="value negative">' + formatCurrency(td.federalOrdinaryTax || 0) + '</span></div>';
     html += '<div class="row"><span class="label">Tax on Capital Gains</span><span class="value negative">' + formatCurrency(td.federalCapGainsTax || 0) + '</span></div>';
+    if ((td.niitTax || 0) > 0) {
+      html += '<div class="row"><span class="label">Net Investment Income Tax (3.8%)</span><span class="value negative">' + formatCurrency(td.niitTax) + '</span></div>';
+    }
     html += '<div class="row total"><span class="label">Total Federal Tax</span><span class="value negative">' + formatCurrency(yearData.federalTax) + '</span></div>';
     html += '</div>';
     
@@ -1760,7 +1967,7 @@ function App() {
   const exportTaxTablePDF = (percentile) => {
     if (!results || !results.percentileDetails || !results.percentileDetails[percentile]) return;
     const data = results.percentileDetails[percentile];
-    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : '90th';
+    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : percentile === 'p90' ? '90th' : '99th';
     
     let html = '<!DOCTYPE html><html><head><title>Tax Summary - ' + percentileLabel + ' Percentile</title>';
     html += '<style>body{font-family:Arial,sans-serif;padding:30px;color:#333;font-size:10px}h1{color:#0f4c5c;font-size:18px}table{width:100%;border-collapse:collapse;margin:15px 0}th{background:#0f4c5c;color:white;padding:6px 4px;text-align:right;font-size:9px}th:first-child,th:nth-child(2){text-align:left}td{padding:4px;border-bottom:1px solid #ddd;text-align:right;font-size:9px}td:first-child,td:nth-child(2){text-align:left}.negative{color:#dc2626}tr:nth-child(even){background:#f9f9f9}.meta{color:#666;font-size:11px;margin-bottom:15px}</style></head><body>';
@@ -1806,7 +2013,7 @@ function App() {
   const exportAccountBalancesPDF = (percentile) => {
     if (!results || !results.percentileDetails || !results.percentileDetails[percentile]) return;
     const data = results.percentileDetails[percentile];
-    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : '90th';
+    const percentileLabel = percentile === 'p10' ? '10th' : percentile === 'p25' ? '25th' : percentile === 'p50' ? '50th' : percentile === 'p75' ? '75th' : percentile === 'p90' ? '90th' : '99th';
     
     let html = '<!DOCTYPE html><html><head><title>Account Balances - ' + percentileLabel + ' Percentile</title>';
     html += '<style>';
@@ -1960,6 +2167,19 @@ function App() {
               <div><label className="block text-sm text-slate-400 mb-2">Client 1 Name</label><input type="text" value={client1Name} onChange={e => setClient1Name(e.target.value)} placeholder="Enter name" /></div>
               <div><label className="block text-sm text-slate-400 mb-2">Client 1 Age</label><input type="text" value={client1Age} onChange={e => { const v = e.target.value; if (v === '' || /^\d+$/.test(v)) setClient1Age(v === '' ? '' : parseInt(v)); }} onBlur={e => { if (e.target.value === '') setClient1Age(60); }} /></div>
               <div><label className="block text-sm text-slate-400 mb-2">Client 1 Plan Length (years)</label><input type="text" value={client1PlanLength} onChange={e => { const v = e.target.value; if (v === '' || /^\d+$/.test(v)) setClient1PlanLength(v === '' ? '' : parseInt(v)); }} onBlur={e => { if (e.target.value === '') setClient1PlanLength(30); }} /></div>
+              <div>
+                <label className="block text-sm text-slate-400 mb-2">Client 1 RMD Start Age</label>
+                <div className="flex gap-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="radio" name="client1RmdAge" checked={client1RmdAge === 73} onChange={() => setClient1RmdAge(73)} className="accent-amber-500" />
+                    <span className="text-sm">73 (born 1951-1959)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="radio" name="client1RmdAge" checked={client1RmdAge === 75} onChange={() => setClient1RmdAge(75)} className="accent-amber-500" />
+                    <span className="text-sm">75 (born 1960+)</span>
+                  </label>
+                </div>
+              </div>
               <div><label className="block text-sm text-slate-400 mb-2">Current Year</label><input type="text" value={currentYear} onChange={e => { const v = e.target.value; if (v === '' || /^\d+$/.test(v)) setCurrentYear(v === '' ? '' : parseInt(v)); }} onBlur={e => { if (e.target.value === '') setCurrentYear(2026); }} /></div>
               <div>
                 <label className="block text-sm text-slate-400 mb-2">Filing Status</label>
@@ -1983,6 +2203,19 @@ function App() {
                   <div><label className="block text-sm text-slate-400 mb-2">Client 2 Name</label><input type="text" value={client2Name} onChange={e => setClient2Name(e.target.value)} placeholder="Enter name" /></div>
                   <div><label className="block text-sm text-slate-400 mb-2">Client 2 Age</label><input type="text" value={client2Age} onChange={e => { const v = e.target.value; if (v === '' || /^\d+$/.test(v)) setClient2Age(v === '' ? '' : parseInt(v)); }} onBlur={e => { if (e.target.value === '') setClient2Age(58); }} /></div>
                   <div><label className="block text-sm text-slate-400 mb-2">Client 2 Plan Length (years)</label><input type="text" value={client2PlanLength} onChange={e => { const v = e.target.value; if (v === '' || /^\d+$/.test(v)) setClient2PlanLength(v === '' ? '' : parseInt(v)); }} onBlur={e => { if (e.target.value === '') setClient2PlanLength(32); }} /></div>
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Client 2 RMD Start Age</label>
+                    <div className="flex gap-4">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="radio" name="client2RmdAge" checked={client2RmdAge === 73} onChange={() => setClient2RmdAge(73)} className="accent-amber-500" />
+                        <span className="text-sm">73 (born 1951-1959)</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="radio" name="client2RmdAge" checked={client2RmdAge === 75} onChange={() => setClient2RmdAge(75)} className="accent-amber-500" />
+                        <span className="text-sm">75 (born 1960+)</span>
+                      </label>
+                    </div>
+                  </div>
                 </div>
               )}
               {filingStatus === 'mfj' && (
@@ -1996,6 +2229,7 @@ function App() {
             <h2 className="font-display text-xl font-semibold mb-5 text-amber-200">Spending & Guardrails</h2>
             <div className="space-y-4">
               <div><label className="block text-sm text-slate-400 mb-2">Base Annual Spending (After-Tax)</label><CurrencyInput value={baseSpending} onChange={setBaseSpending} /></div>
+              {filingStatus === 'mfj' && <div><label className="block text-sm text-slate-400 mb-2">Survivor Annual Spending (After-Tax)</label><CurrencyInput value={survivorSpending !== null ? survivorSpending : baseSpending} onChange={(v) => setSurvivorSpending(v)} /><p className="text-xs text-slate-500 mt-1">Spending after one spouse passes. Defaults to base spending if unchanged.</p></div>}
               <div><label className="block text-sm text-slate-400 mb-2">Target Success Rate (%)</label><PercentageInput value={targetSuccessRate} onChange={setTargetSuccessRate} /></div>
               <div><label className="block text-sm text-slate-400 mb-2">Upper Guardrail (%)</label><PercentageInput value={upperGuardrail} onChange={setUpperGuardrail} /></div>
               <div><label className="block text-sm text-slate-400 mb-2">Lower Guardrail (%)</label><PercentageInput value={lowerGuardrail} onChange={setLowerGuardrail} /></div>
@@ -2275,6 +2509,7 @@ function App() {
                 <div className="space-y-2">
                   <div className="flex justify-between"><span className="text-slate-300">Portfolio:</span><span className="font-semibold text-green-200">{formatCurrency(results.upperGuardrailPortfolio)}</span></div>
                   <div className="flex justify-between"><span className="text-slate-300">New Spending:</span><span className="font-semibold text-green-200">{formatCurrency(results.upperGuardrailSpending)}</span></div>
+                  {results.survivorRatio != null && <div className="flex justify-between"><span className="text-slate-300">Survivor Spending:</span><span className="font-semibold text-green-200">{formatCurrency(results.upperGuardrailSpending * results.survivorRatio)}</span></div>}
                   <div className="flex justify-between pt-2 border-t border-green-500/20"><span className="text-slate-400 text-sm">Change:</span><span className="font-semibold text-green-300">+{formatCurrency(results.upperGuardrailSpending - baseSpending)}</span></div>
                 </div>
               </div>
@@ -2283,6 +2518,7 @@ function App() {
                 <div className="space-y-2">
                   <div className="flex justify-between"><span className="text-slate-300">Portfolio:</span><span className="font-semibold text-orange-200">{formatCurrency(results.lowerGuardrailPortfolio)}</span></div>
                   <div className="flex justify-between"><span className="text-slate-300">New Spending:</span><span className="font-semibold text-orange-200">{formatCurrency(results.lowerGuardrailSpending)}</span></div>
+                  {results.survivorRatio != null && <div className="flex justify-between"><span className="text-slate-300">Survivor Spending:</span><span className="font-semibold text-orange-200">{formatCurrency(results.lowerGuardrailSpending * results.survivorRatio)}</span></div>}
                   <div className="flex justify-between pt-2 border-t border-orange-500/20"><span className="text-slate-400 text-sm">Change:</span><span className="font-semibold text-orange-300">{formatCurrency(results.lowerGuardrailSpending - baseSpending)}</span></div>
                 </div>
               </div>
@@ -2316,8 +2552,8 @@ function App() {
 
             <div className="card card-accent p-6">
               <h3 className="font-display text-xl font-semibold mb-5 text-amber-200">Ending Portfolio Percentiles</h3>
-              <div className="grid grid-cols-5 gap-4">
-                {[{l:'10th',v:results.percentileEnding.p10,c:'text-red-300'},{l:'25th',v:results.percentileEnding.p25,c:'text-orange-300'},{l:'50th',v:results.percentileEnding.p50,c:'text-amber-300'},{l:'75th',v:results.percentileEnding.p75,c:'text-green-300'},{l:'90th',v:results.percentileEnding.p90,c:'text-emerald-300'}].map(p=>(
+              <div className="grid grid-cols-6 gap-4">
+                {[{l:'10th',v:results.percentileEnding.p10,c:'text-red-300'},{l:'25th',v:results.percentileEnding.p25,c:'text-orange-300'},{l:'50th',v:results.percentileEnding.p50,c:'text-amber-300'},{l:'75th',v:results.percentileEnding.p75,c:'text-green-300'},{l:'90th',v:results.percentileEnding.p90,c:'text-emerald-300'},{l:'99th',v:results.percentileEnding.p99,c:'text-cyan-300'}].map(p=>(
                   <div key={p.l} className="text-center bg-slate-800/50 rounded-xl p-4">
                     <div className="text-sm text-slate-400 mb-1">{p.l}</div>
                     <div className={`text-xl font-semibold ${p.c}`}>{formatCurrency(p.v)}</div>
@@ -2341,6 +2577,7 @@ function App() {
                   <Recharts.Line type="monotone" dataKey="p50" name="50th (Median)" stroke="#22c55e" strokeWidth={3} dot={false} />
                   <Recharts.Line type="monotone" dataKey="p75" name="75th" stroke="#3b82f6" strokeWidth={2} dot={false} />
                   <Recharts.Line type="monotone" dataKey="p90" name="90th" stroke="#8b5cf6" strokeWidth={2} dot={false} />
+                  <Recharts.Line type="monotone" dataKey="p99" name="99th" stroke="#06b6d4" strokeWidth={2} dot={false} />
                 </Recharts.LineChart>
               </Recharts.ResponsiveContainer>
             </div>
@@ -2362,7 +2599,7 @@ function App() {
                   </p>
                   
                   <div className="flex gap-2 mb-4">
-                    {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'}].map(p => (
+                    {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'},{key:'p99',label:'99th'}].map(p => (
                       <button 
                         key={p.key}
                         onClick={() => setVerificationPercentile(p.key)}
@@ -2386,13 +2623,12 @@ function App() {
                     <h4 className="text-sm font-semibold text-amber-200 mb-2">Calculation Steps (each year):</h4>
                     <ol className="text-xs text-slate-400 space-y-1 list-decimal list-inside">
                       <li><strong>Start Balance</strong> = Previous year's End Balance (or initial portfolio)</li>
-                      <li><strong>Apply 1st Half Return</strong> = All accounts grow by √(1 + Annual Return) - 1</li>
                       <li><strong>Calculate RMDs</strong> = Required distributions for each client age 73+</li>
                       <li><strong>After-Tax Income</strong> = Gross Income - Taxes on Income</li>
                       <li><strong>After-Tax Need</strong> = Spending + Goals - After-Tax Income (negative means excess to save)</li>
                       <li><strong>Bracket-Filling Withdrawal</strong>: RMDs first → Fill 12% bracket with Pre-Tax → Taxable → More Pre-Tax → Roth last</li>
                       <li><strong>Excess RMD/Income</strong> = If RMD or income exceeds need, after-tax excess reinvested to taxable</li>
-                      <li><strong>Apply 2nd Half Return</strong> = All accounts grow by remaining return</li>
+                      <li><strong>Apply Full Year Return</strong> = All accounts grow by annual return after withdrawals</li>
                     </ol>
                   </div>
                   
@@ -2404,7 +2640,6 @@ function App() {
                           <th>Age</th>
                           <th>Start</th>
                           <th>Return %</th>
-                          <th>1st Half Return</th>
                           <th>Spending</th>
                           <th>Goals</th>
                           <th>Income</th>
@@ -2418,21 +2653,19 @@ function App() {
                           <th>Fed Tax</th>
                           <th>State Tax</th>
                           <th>Total Tax</th>
-                          <th>2nd Half Return</th>
+                          <th>Return $</th>
                           <th>End</th>
                         </tr>
                       </thead>
                       <tbody>
                         {results.percentileDetails[verificationPercentile]?.map((r, idx) => {
-                          const firstHalfReturn = (r.afterFirstHalf || 0) - (r.startBalance || 0);
-                          const secondHalfReturn = (r.endBalance || 0) - (r.afterWithdrawal || 0);
+                          const returnDollars = (r.endBalance || 0) - (r.afterWithdrawal || 0);
                           return (
                           <tr key={idx}>
                             <td>{r.calYear}</td>
                             <td>{formatAge(r.age, r.age2, filingStatus === 'mfj')}</td>
                             <td>{formatCurrency(r.startBalance)}</td>
                             <td style={{color: r.yearReturn >= 0 ? '#4ade80' : '#f87171'}}>{(r.yearReturn * 100).toFixed(2)}%</td>
-                            <td style={{color: firstHalfReturn >= 0 ? '#4ade80' : '#f87171'}}>{formatCurrency(firstHalfReturn)}</td>
                             <td>{formatCurrency(r.yearSpending)}</td>
                             <td>{formatCurrency(r.yearGoals)}</td>
                             <td style={{color:'#4ade80'}}>{formatCurrency(r.yearIncome)}</td>
@@ -2446,7 +2679,7 @@ function App() {
                             <td style={{color:'#f87171'}}>{formatCurrency(r.federalTax)}</td>
                             <td style={{color:'#f87171'}}>{formatCurrency(r.stateTax)}</td>
                             <td style={{color:'#f87171'}}>{formatCurrency(r.totalTax)}</td>
-                            <td style={{color: secondHalfReturn >= 0 ? '#4ade80' : '#f87171'}}>{formatCurrency(secondHalfReturn)}</td>
+                            <td style={{color: returnDollars >= 0 ? '#4ade80' : '#f87171'}}>{formatCurrency(returnDollars)}</td>
                             <td style={{fontWeight:'bold'}}>{formatCurrency(r.endBalance)}</td>
                           </tr>
                           );
@@ -2456,7 +2689,7 @@ function App() {
                   </div>
                   
                   <p className="text-xs text-slate-500 mt-3">
-                    Note: This is actual simulation data with random returns. The {verificationPercentile === 'p50' ? '50th' : verificationPercentile === 'p10' ? '10th' : verificationPercentile === 'p25' ? '25th' : verificationPercentile === 'p75' ? '75th' : '90th'} percentile simulation ended with {formatCurrency(results.percentileEnding[verificationPercentile])}.
+                    Note: This is actual simulation data with random returns. The {verificationPercentile === 'p50' ? '50th' : verificationPercentile === 'p10' ? '10th' : verificationPercentile === 'p25' ? '25th' : verificationPercentile === 'p75' ? '75th' : verificationPercentile === 'p90' ? '90th' : '99th'} percentile simulation ended with {formatCurrency(results.percentileEnding[verificationPercentile])}.
                   </p>
                 </div>
               )}
@@ -2480,7 +2713,7 @@ function App() {
                   <div className="flex items-center gap-4 mb-4">
                     <span className="text-sm text-slate-400">Percentile:</span>
                     <div className="flex gap-2">
-                      {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'}].map(p => (
+                      {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'},{key:'p99',label:'99th'}].map(p => (
                         <button 
                           key={p.key}
                           onClick={() => setVerificationPercentile(p.key)}
@@ -2598,6 +2831,9 @@ function App() {
                           <div className="space-y-2 text-sm">
                             <div className="flex justify-between"><span className="text-slate-400">Tax on Ordinary Income:</span><span className="text-red-300">{formatCurrency(td.federalOrdinaryTax)}</span></div>
                             <div className="flex justify-between"><span className="text-slate-400">Tax on Capital Gains:</span><span className="text-red-300">{formatCurrency(td.federalCapGainsTax)}</span></div>
+                            {(td.niitTax || 0) > 0 && (
+                              <div className="flex justify-between"><span className="text-slate-400">Net Investment Income Tax (3.8%):</span><span className="text-red-300">{formatCurrency(td.niitTax)}</span></div>
+                            )}
                             <div className="flex justify-between border-t border-slate-600 pt-2 mt-2"><span className="text-slate-300 font-medium">Total Federal Tax:</span><span className="text-red-400 font-medium">{formatCurrency(yearData.federalTax)}</span></div>
                           </div>
                         </div>
@@ -2811,12 +3047,13 @@ function App() {
                 <div className="mt-5">
                   <p className="text-sm text-slate-400 mb-4">
                     Track how each account type (Pre-Tax, Roth, Taxable) changes over time. Select a percentile to see the account breakdown for that simulation outcome.
+                    <br/><em>Note: These percentiles are based on ending portfolio value (affected by withdrawals and sequence of returns).</em>
                   </p>
                   
                   <div className="flex items-center gap-4 mb-4">
                     <span className="text-sm text-slate-400">Percentile:</span>
                     <div className="flex gap-2">
-                      {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'}].map(p => (
+                      {[{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'},{key:'p99',label:'99th'}].map(p => (
                         <button 
                           key={p.key}
                           onClick={() => setAccountBalancesPercentile(p.key)}
@@ -2945,9 +3182,112 @@ function App() {
                         
                         <div className="bg-slate-800/50 rounded-lg p-3 mt-4">
                           <p className="text-xs text-slate-500">
-                            <strong>Withdrawal Order:</strong> The bracket-filling strategy prioritizes: 1) RMDs (required), 2) Fill 12% bracket with Pre-Tax, 
+                            <strong>Withdrawal Order:</strong> The bracket-filling strategy prioritizes: 1) RMDs (required), 2) Fill 12% bracket with Pre-Tax,
                             3) Taxable (capital gains may be 0%), 4) Additional Pre-Tax if needed, 5) Roth last (preserves tax-free growth).
                             This explains why Pre-Tax typically depletes faster than Roth.
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+
+            {/* Return Distribution Section */}
+            <div className="card card-accent p-6">
+              <button
+                onClick={() => setReturnDistributionOpen(!returnDistributionOpen)}
+                className="w-full flex justify-between items-center text-left"
+              >
+                <h3 className="font-display text-xl font-semibold text-amber-200">📈 Return Distribution (Pure Market Returns)</h3>
+                <span className="text-amber-200 text-2xl">{returnDistributionOpen ? '−' : '+'}</span>
+              </button>
+
+              {returnDistributionOpen && results.returnPercentileDetails && (
+                <div className="mt-5">
+                  <p className="text-sm text-slate-400 mb-4">
+                    These percentiles are based on compound annual growth rate (CAGR) of pure market returns, independent of withdrawals or sequence of returns.
+                    Use this to validate that simulated returns match expected distributions.
+                  </p>
+
+                  {/* Summary of all percentiles */}
+                  <div className="grid grid-cols-7 gap-2 mb-6">
+                    {[{key:'p1',label:'1st'},{key:'p10',label:'10th'},{key:'p25',label:'25th'},{key:'p50',label:'50th'},{key:'p75',label:'75th'},{key:'p90',label:'90th'},{key:'p99',label:'99th'}].map(p => (
+                      <div key={p.key} className={`bg-slate-800/70 rounded-lg p-3 text-center cursor-pointer transition-all ${returnDistributionPercentile === p.key ? 'ring-2 ring-amber-500' : 'hover:bg-slate-700/70'}`} onClick={() => setReturnDistributionPercentile(p.key)}>
+                        <div className="text-xs text-slate-400 mb-1">{p.label}</div>
+                        <div className={`text-lg font-semibold ${results.returnPercentiles[p.key] >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                          {(results.returnPercentiles[p.key] * 100).toFixed(2)}%
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Detailed view for selected percentile */}
+                  {(() => {
+                    const detail = results.returnPercentileDetails[returnDistributionPercentile];
+                    if (!detail) return null;
+
+                    const percentileLabel = returnDistributionPercentile === 'p1' ? '1st' : returnDistributionPercentile === 'p10' ? '10th' : returnDistributionPercentile === 'p25' ? '25th' : returnDistributionPercentile === 'p50' ? '50th' : returnDistributionPercentile === 'p75' ? '75th' : returnDistributionPercentile === 'p90' ? '90th' : '99th';
+
+                    return (
+                      <div>
+                        <h4 className="text-lg font-semibold text-amber-200 mb-3">{percentileLabel} Percentile Simulation Details</h4>
+
+                        {/* Statistics */}
+                        <div className="grid grid-cols-3 gap-4 mb-4">
+                          <div className="bg-slate-800/70 rounded-lg p-3 text-center">
+                            <div className="text-xs text-slate-400 mb-1">CAGR</div>
+                            <div className={`text-xl font-semibold ${detail.cagr >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                              {(detail.cagr * 100).toFixed(2)}%
+                            </div>
+                          </div>
+                          <div className="bg-slate-800/70 rounded-lg p-3 text-center">
+                            <div className="text-xs text-slate-400 mb-1">Arithmetic Mean</div>
+                            <div className={`text-xl font-semibold ${detail.arithmeticMean >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                              {(detail.arithmeticMean * 100).toFixed(2)}%
+                            </div>
+                          </div>
+                          <div className="bg-slate-800/70 rounded-lg p-3 text-center">
+                            <div className="text-xs text-slate-400 mb-1">Std Deviation</div>
+                            <div className="text-xl font-semibold text-blue-400">
+                              {(detail.stdDev * 100).toFixed(2)}%
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Year-by-year table */}
+                        <div className="overflow-x-auto" style={{maxHeight:'400px',overflowY:'auto'}}>
+                          <table className="data-table text-xs">
+                            <thead style={{position:'sticky',top:0}}>
+                              <tr>
+                                <th>Year</th>
+                                <th>Calendar Year</th>
+                                <th>Annual Return</th>
+                                <th>CAGR to Date</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {detail.yearByYear.map((d, idx) => (
+                                <tr key={idx}>
+                                  <td>{d.year + 1}</td>
+                                  <td>{d.calYear}</td>
+                                  <td className={d.annualReturn >= 0 ? 'text-green-400' : 'text-red-400'}>
+                                    {(d.annualReturn * 100).toFixed(2)}%
+                                  </td>
+                                  <td className={d.cagrToDate >= 0 ? 'text-green-400' : 'text-red-400'}>
+                                    {(d.cagrToDate * 100).toFixed(2)}%
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="bg-slate-800/50 rounded-lg p-3 mt-4">
+                          <p className="text-xs text-slate-500">
+                            <strong>Note:</strong> These are pure market returns from the simulation, calculated as CAGR = [(1+r₁)(1+r₂)...(1+rₙ)]^(1/n) - 1.
+                            The percentiles are sorted by CAGR, not by ending portfolio value. This allows you to verify that return distributions match your expected geometric means and volatilities.
                           </p>
                         </div>
                       </div>
