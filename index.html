@@ -1625,7 +1625,7 @@ function App() {
   // Weighted average stock allocation for taxable accounts (used for dividend/interest calculations)
   const taxableAccounts = accounts.filter(a => a.type === 'taxable');
   const stockAllocation = taxableBalance > 0 
-    ? taxableAccounts.reduce((sum, a) => sum + (a.balance * (a.stockAllocation || 60)), 0) / taxableBalance 
+    ? taxableAccounts.reduce((sum, a) => sum + (a.balance * (a.stockAllocation ?? 60)), 0) / taxableBalance 
     : 60;
   
   // Client-specific totals for RMD calculations
@@ -2312,7 +2312,7 @@ function App() {
                     {account.type === 'taxable' && (
                       <div className="w-24">
                         <label className="block text-xs text-slate-500 mb-1">% Stocks</label>
-                        <PercentageInput value={account.stockAllocation || 60} onChange={v => updateAccount(account.id, 'stockAllocation', v)} />
+                        <PercentageInput value={account.stockAllocation ?? 60} onChange={v => updateAccount(account.id, 'stockAllocation', v)} />
                       </div>
                     )}
                   </div>
